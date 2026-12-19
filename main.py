@@ -180,17 +180,18 @@ async def update_consent(device_id: str, data: ConsentRequest):
         )
         result = public_device(device)
 
-    if not data.consent_granted or not data.screen_share_approved:
-        await broadcast(device_id, {
-            "type": "consent_updated",
-            "consent_granted": data.consent_granted,
-            "screen_share_approved": data.screen_share_approved if data.consent_granted else False,
-        })
+    # Notify every tracked viewer so a waiting viewer can become ready
+    # after consent is granted, and stop showing frames when approval is revoked.
+    await broadcast(device_id, {
+        "type": "consent_updated",
+        "consent_granted": data.consent_granted,
+        "screen_share_approved": data.screen_share_approved if data.consent_granted else False,
+    })
     return {"success": True, "device": result}
 
 
 @app.websocket("/ws/session/{device_id}")
-async def device_session(websocket: WebSocket, device_id: str, role: str):
+async def device_session(websocket: WebSocket, device_id: str, role: str = "viewer"):
     if role not in ("device", "viewer"):
         await websocket.close(code=1008, reason="Invalid role")
         return
@@ -217,7 +218,10 @@ async def device_session(websocket: WebSocket, device_id: str, role: str):
             session["device"] = websocket
             device["last_seen"] = utc_now()
             device["last_seen_ts"] = time.time()
-        elif device.get("consent_granted", False):
+        else:
+            # Track viewers even while waiting for consent. They receive no
+            # device payload until consent is granted; consent updates let
+            # the viewer UI change state without reconnecting.
             session["viewers"].add(websocket)
 
     try:
@@ -352,6 +356,10 @@ function connectViewer(){
   }else{
    logMessage(JSON.stringify(msg));
    if(msg.type==="viewer_ready")document.getElementById("status").textContent="Connected: "+msg.device_id;
+   if(msg.type==="consent_updated"&&msg.consent_granted){
+    document.getElementById("status").textContent="Consent granted; waiting for approved frames";
+    document.getElementById("screenStatus").textContent=msg.screen_share_approved?"Screen sharing approved; waiting for frame":"Screen sharing not approved";
+   }
    if(msg.type==="waiting_for_consent"||msg.type==="consent_updated"){
     if(msg.consent_granted===false||msg.screen_share_approved===false){
      document.getElementById("screen").style.display="none";
